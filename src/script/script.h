@@ -28,8 +28,12 @@
 // Maximum number of bytes pushable to the stack
 static const unsigned int MAX_SCRIPT_ELEMENT_SIZE = 520;
 
-// Add this line after the existing MAX_SCRIPT_ELEMENT_SIZE definition
+// Raised element size for P2MR / tapscript PQC (OP_SUBSTR SLH path and multi-OP_CHECKSIG
+// kitchen-sink). Applies to TAPSCRIPT initial witness stack items and leaf pushes only —
+// BASE / WITNESS_V0 remain at MAX_SCRIPT_ELEMENT_SIZE (520).
 static const unsigned int MAX_SCRIPT_ELEMENT_SIZE_SLHDSA = 8000;
+// Alias for P2MR multi-OP_CHECKSIG / overload kitchen-sink (same ceiling as SLH path).
+static const unsigned int MAX_SCRIPT_ELEMENT_SIZE_P2MR = MAX_SCRIPT_ELEMENT_SIZE_SLHDSA;
 
 // Maximum number of non-push operations per script
 static const int MAX_OPS_PER_SCRIPT = 201;

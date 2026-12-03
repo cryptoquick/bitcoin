@@ -333,6 +333,10 @@ private:
     template<typename U>
     friend bool HandleSLHDSASignature(std::vector<std::vector<unsigned char>>& stack, const CScript& exec_script, script_verify_flags flags, const GenericTransactionSignatureChecker<U>& checker, ScriptExecutionData& execdata, ScriptError* serror);
 
+    // Friend: size-gated ML-DSA / SLH-DSA OP_CHECKSIG overload in tapscript (P2MR kitchen-sink)
+    template<typename U>
+    friend bool VerifyOverloadedPqcChecksig(const std::vector<unsigned char>& sig, const std::vector<unsigned char>& pubkey, size_t canonical_sig_size, bool is_ml_dsa, ScriptExecutionData& execdata, const GenericTransactionSignatureChecker<U>& checker, ScriptError* serror);
+
 protected:
     virtual bool VerifyECDSASignature(const std::vector<unsigned char>& vchSig, const CPubKey& vchPubKey, const uint256& sighash) const;
     virtual bool VerifySchnorrSignature(std::span<const unsigned char> sig, const XOnlyPubKey& pubkey, const uint256& sighash) const;
