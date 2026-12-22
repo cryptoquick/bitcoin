@@ -2672,9 +2672,8 @@ static bool VerifyWitnessProgram(const CScriptWitness& witness, int witversion, 
                 return set_error(serror, SCRIPT_ERR_WITNESS_PROGRAM_MISMATCH);
             }
             execdata.m_tapleaf_hash_init = true;
-            // Check for P2MR-specific parity requirement (must be 0xc1 for Tapscript)
-            if ((control[0] & TAPROOT_LEAF_MASK) == TAPROOT_LEAF_TAPSCRIPT &&
-                control[0] != P2MR_LEAF_TAPSCRIPT) {
+            // BIP-360 requires the lowest bit of the control byte to be 1 for all leaf versions.
+            if ((control[0] & 1) == 0) {
                 return set_error(serror, SCRIPT_ERR_P2MR_WRONG_PARITY_BIT);
             }
             if (control[0] == P2MR_LEAF_TAPSCRIPT) {
