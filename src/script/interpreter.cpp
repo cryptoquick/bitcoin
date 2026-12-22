@@ -1904,7 +1904,7 @@ static bool CreateSLHDSAMessageHash(uint256& hash_out, ScriptExecutionData& exec
 
 // Size-gated ML-DSA-44 / SLH-DSA-SHA2-128s OP_CHECKSIG verify (friend of GenericTransactionSignatureChecker).
 template<typename T>
-static bool VerifyOverloadedPqcChecksig(const valtype& sig, const valtype& pubkey, size_t canonical_sig_size, bool is_ml_dsa, ScriptExecutionData& execdata, const GenericTransactionSignatureChecker<T>& checker, ScriptError* serror)
+bool VerifyOverloadedPqcChecksig(const valtype& sig, const valtype& pubkey, size_t canonical_sig_size, bool is_ml_dsa, ScriptExecutionData& execdata, const GenericTransactionSignatureChecker<T>& checker, ScriptError* serror)
 {
     LogDebug(BCLog::VALIDATION, "P2MR PQC CHECKSIG: is_ml_dsa=%d sig_len=%zu pk_len=%zu\n",
             (int)is_ml_dsa, sig.size(), pubkey.size());
@@ -1983,7 +1983,7 @@ static bool VerifyOverloadedPqcChecksigDispatch(const valtype& sig, const valtyp
 
 // Handle SLH-DSA signature verification for OP_SUCCESS127
 template<typename T>
-static bool HandleSLHDSASignature(std::vector<valtype>& stack, const CScript& exec_script, script_verify_flags flags, const GenericTransactionSignatureChecker<T>& checker, ScriptExecutionData& execdata, ScriptError* serror)
+bool HandleSLHDSASignature(std::vector<valtype>& stack, const CScript& exec_script, script_verify_flags flags, const GenericTransactionSignatureChecker<T>& checker, ScriptExecutionData& execdata, ScriptError* serror)
 {
     LogDebug(BCLog::VALIDATION, "SLH-DSA DEBUG: HandleSLHDSASignature called with stack size %zu, script size %zu\n", stack.size(), exec_script.size());
     
@@ -2672,9 +2672,8 @@ static bool VerifyWitnessProgram(const CScriptWitness& witness, int witversion, 
                 return set_error(serror, SCRIPT_ERR_WITNESS_PROGRAM_MISMATCH);
             }
             execdata.m_tapleaf_hash_init = true;
-            // Check for P2MR-specific parity requirement (must be 0xc1 for Tapscript)
-            if ((control[0] & TAPROOT_LEAF_MASK) == TAPROOT_LEAF_TAPSCRIPT &&
-                control[0] != P2MR_LEAF_TAPSCRIPT) {
+            // BIP-360 requires the lowest bit of the control byte to be 1 for all leaf versions.
+            if ((control[0] & 1) == 0) {
                 return set_error(serror, SCRIPT_ERR_P2MR_WRONG_PARITY_BIT);
             }
             if (control[0] == P2MR_LEAF_TAPSCRIPT) {
