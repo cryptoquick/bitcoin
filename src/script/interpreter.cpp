@@ -409,7 +409,7 @@ static bool EvalChecksigTapscript(const valtype& sig, const valtype& pubkey, Scr
                 if (!checker.CheckSchnorrSignature(sig, pubkey, sigversion, execdata, serror)) {
                     return false; // serror is set
                 }
-            } else if (IsCanonicalOrHashtypedSize(sig.size(), PQC_SLH_DSA_SIG_SIZE)) {
+            } else if (execdata.m_p2mr && IsCanonicalOrHashtypedSize(sig.size(), PQC_SLH_DSA_SIG_SIZE)) {
                 // SLH-DSA-SHA2-128s via overloaded OP_CHECKSIG (enforcer kitchen-sink path)
                 if (!VerifyOverloadedPqcChecksigDispatch(sig, pubkey, PQC_SLH_DSA_SIG_SIZE, /*is_ml_dsa=*/false, execdata, checker, serror)) {
                     return false;
@@ -418,7 +418,7 @@ static bool EvalChecksigTapscript(const valtype& sig, const valtype& pubkey, Scr
                 return set_error(serror, SCRIPT_ERR_SCHNORR_SIG_SIZE);
             }
         }
-    } else if (pubkey.size() == PQC_ML_DSA_44_PK_SIZE) {
+    } else if (execdata.m_p2mr && pubkey.size() == PQC_ML_DSA_44_PK_SIZE) {
         // ML-DSA-44 via overloaded OP_CHECKSIG — before discourage-upgradable-pubkeytype
         if (success) {
             if (!IsCanonicalOrHashtypedSize(sig.size(), PQC_ML_DSA_44_SIG_SIZE)) {
@@ -504,7 +504,7 @@ bool EvalScript(std::vector<std::vector<unsigned char> >& stack, const CScript& 
                 return set_error(serror, SCRIPT_ERR_BAD_OPCODE);
             // TAPSCRIPT / P2MR: allow large leaf pushes (ML-DSA pk 1312, etc.).
             // BASE / WITNESS_V0 keep classic 520-byte consensus limit.
-            const unsigned int max_push = (sigversion == SigVersion::TAPSCRIPT)
+            const unsigned int max_push = (sigversion == SigVersion::TAPSCRIPT && execdata.m_p2mr)
                 ? MAX_SCRIPT_ELEMENT_SIZE_P2MR
                 : MAX_SCRIPT_ELEMENT_SIZE;
             if (vchPushValue.size() > max_push)
@@ -2250,7 +2250,7 @@ static bool ExecuteWitnessScript(const std::span<const valtype>& stack_span, con
             // New opcodes will be listed here. May use a different sigversion to modify existing opcodes.
             if (IsOpSuccess(opcode)) {
                 // Handle OP_SUCCESS127 for SLH-DSA signatures
-                if (opcode == OP_SUBSTR) {
+                if (opcode == OP_SUBSTR && execdata.m_p2mr) {
                     LogDebug(BCLog::VALIDATION, "SLH-DSA DEBUG: Found OP_SUBSTR (OP_SUCCESS127), checking for SLH-DSA signature\n");
                     
                     // Check for combined script format (70 bytes) or simple format (34 bytes)
@@ -2360,7 +2360,9 @@ static bool ExecuteWitnessScript(const std::span<const valtype>& stack_span, con
         // for both OP_SUBSTR hybrid and multi-OP_CHECKSIG overload kitchen-sink.
         // BASE / WITNESS_V0 keep classic 520 below. found_op_success127 retained for
         // OP_SUBSTR handling above; size gate no longer depends on it alone.
-        const unsigned int max_element_size = MAX_SCRIPT_ELEMENT_SIZE_P2MR;
+        const unsigned int max_element_size = execdata.m_p2mr
+            ? MAX_SCRIPT_ELEMENT_SIZE_P2MR
+            : MAX_SCRIPT_ELEMENT_SIZE;
 
         // Disallow stack item size > max_element_size in witness stack
         for (const auto& elem : stack) {
@@ -2425,7 +2427,7 @@ static bool ExecuteWitnessScript(const std::span<const valtype>& stack_span, con
                 break;
             }
 
-            if (parse_ok && site_pubkeys.size() >= 2 && stack.size() == site_pubkeys.size()) {
+            if (execdata.m_p2mr && parse_ok && site_pubkeys.size() >= 2 && stack.size() == site_pubkeys.size()) {
                 LogDebug(BCLog::VALIDATION, "P2MR OVERLOAD: multi-site CHECKSIG path sites=%zu stack=%zu\n",
                         site_pubkeys.size(), stack.size());
                 // EvalScript normally sets this; multi-site path bypasses EvalScript.
@@ -2682,6 +2684,7 @@ static bool VerifyWitnessProgram(const CScriptWitness& witness, int witversion, 
                 exec_script = CScript(script.begin(), script.end());
                 execdata.m_validation_weight_left = ::GetSerializeSize(witness.stack) + VALIDATION_WEIGHT_OFFSET;
                 execdata.m_validation_weight_left_init = true;
+                execdata.m_p2mr = true;
                 return ExecuteWitnessScript(stack, exec_script, flags, SigVersion::TAPSCRIPT, checker, execdata, serror);
             }
             if (flags & SCRIPT_VERIFY_DISCOURAGE_UPGRADABLE_TAPROOT_VERSION) {

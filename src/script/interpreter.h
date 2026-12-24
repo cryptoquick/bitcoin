@@ -234,6 +234,10 @@ struct ScriptExecutionData
     //! How much validation weight is left (decremented for every successful non-empty signature check).
     int64_t m_validation_weight_left;
 
+    //! Whether the leaf is being executed as part of a P2MR (BIP 360) spend.
+    //! P2MR-only tapscript changes must not apply to P2TR script-path spends.
+    bool m_p2mr = false;
+
     //! The hash of the corresponding output
     std::optional<uint256> m_output_hash;
 };
