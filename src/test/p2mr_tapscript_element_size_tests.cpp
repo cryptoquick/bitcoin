@@ -47,6 +47,14 @@ BOOST_AUTO_TEST_CASE(p2mr_element_size_constants)
     BOOST_CHECK(GATE_SLH_SIG < MAX_SCRIPT_ELEMENT_SIZE_P2MR);
 }
 
+//! Execution data for a P2MR tapscript leaf (large elements allowed only here).
+static ScriptExecutionData P2mrExecData()
+{
+    ScriptExecutionData execdata;
+    execdata.m_p2mr = true;
+    return execdata;
+}
+
 //! Build OP_PUSHDATA2 <n bytes of 0xab>.
 static CScript ScriptPushN(size_t n)
 {
@@ -58,6 +66,7 @@ static CScript ScriptPushN(size_t n)
 
 BOOST_AUTO_TEST_CASE(tapscript_allows_push_between_521_and_8000)
 {
+    ScriptExecutionData p2mr_exec = P2mrExecData();
     // 600-byte leaf push is over classic 520, under P2MR 8000.
     const size_t n = 600;
     BOOST_REQUIRE(n > MAX_SCRIPT_ELEMENT_SIZE);
@@ -78,7 +87,7 @@ BOOST_AUTO_TEST_CASE(tapscript_allows_push_between_521_and_8000)
     // TAPSCRIPT uses MAX_SCRIPT_ELEMENT_SIZE_P2MR (8000).
     stack.clear();
     err = SCRIPT_ERR_UNKNOWN_ERROR;
-    BOOST_CHECK(EvalScript(stack, script, SCRIPT_VERIFY_NONE, checker, SigVersion::TAPSCRIPT, &err));
+    BOOST_CHECK(EvalScript(stack, script, SCRIPT_VERIFY_NONE, checker, SigVersion::TAPSCRIPT, p2mr_exec, &err));
     BOOST_CHECK_EQUAL(err, SCRIPT_ERR_OK);
     BOOST_REQUIRE_EQUAL(stack.size(), 1u);
     BOOST_CHECK_EQUAL(stack[0].size(), 1u); // OP_1 → 0x01
@@ -86,6 +95,7 @@ BOOST_AUTO_TEST_CASE(tapscript_allows_push_between_521_and_8000)
 
 BOOST_AUTO_TEST_CASE(tapscript_rejects_push_over_8000)
 {
+    ScriptExecutionData p2mr_exec = P2mrExecData();
     const size_t n = MAX_SCRIPT_ELEMENT_SIZE_P2MR + 1;
     CScript script = ScriptPushN(n);
     script << OP_DROP << OP_1;
@@ -94,12 +104,13 @@ BOOST_AUTO_TEST_CASE(tapscript_rejects_push_over_8000)
     std::vector<std::vector<unsigned char>> stack;
     BaseSignatureChecker checker;
 
-    BOOST_CHECK(!EvalScript(stack, script, SCRIPT_VERIFY_NONE, checker, SigVersion::TAPSCRIPT, &err));
+    BOOST_CHECK(!EvalScript(stack, script, SCRIPT_VERIFY_NONE, checker, SigVersion::TAPSCRIPT, p2mr_exec, &err));
     BOOST_CHECK_EQUAL(err, SCRIPT_ERR_PUSH_SIZE);
 }
 
 BOOST_AUTO_TEST_CASE(tapscript_allows_ml_dsa_sized_leaf_push)
 {
+    ScriptExecutionData p2mr_exec = P2mrExecData();
     // ML-DSA-44 public key size is the kitchen-sink leaf push that forced 8000.
     const size_t n = GATE_ML_DSA_PK; // 1312
     BOOST_REQUIRE(n > MAX_SCRIPT_ELEMENT_SIZE);
@@ -111,7 +122,7 @@ BOOST_AUTO_TEST_CASE(tapscript_allows_ml_dsa_sized_leaf_push)
     ScriptError err = SCRIPT_ERR_UNKNOWN_ERROR;
     std::vector<std::vector<unsigned char>> stack;
     BaseSignatureChecker checker;
-    BOOST_CHECK(EvalScript(stack, script, SCRIPT_VERIFY_NONE, checker, SigVersion::TAPSCRIPT, &err));
+    BOOST_CHECK(EvalScript(stack, script, SCRIPT_VERIFY_NONE, checker, SigVersion::TAPSCRIPT, p2mr_exec, &err));
     BOOST_CHECK_EQUAL(err, SCRIPT_ERR_OK);
 }
 
@@ -130,6 +141,7 @@ static std::pair<bool, ScriptError> EvalChecksigOnly(
     ScriptExecutionData execdata;
     execdata.m_validation_weight_left = 1'000'000;
     execdata.m_validation_weight_left_init = true;
+    execdata.m_p2mr = true; // PQC CHECKSIG dispatch only applies to P2MR spends
     BaseSignatureChecker checker;
     bool ok = EvalScript(stack, script, SCRIPT_VERIFY_NONE, checker, SigVersion::TAPSCRIPT, execdata, &err);
     return {ok, err};
@@ -218,6 +230,19 @@ BOOST_AUTO_TEST_CASE(size_gated_checksig_known_size_paths_wired)
         BOOST_CHECK(!ok);
         BOOST_CHECK(err != SCRIPT_ERR_SCHNORR_SIG_SIZE);
     }
+}
+
+BOOST_AUTO_TEST_CASE(p2tr_tapscript_keeps_520_byte_limit)
+{
+    // Plain TAPSCRIPT execution data (P2TR script path): pushes above 520 bytes still fail.
+    CScript script = ScriptPushN(600);
+    script << OP_DROP << OP_1;
+    std::vector<std::vector<unsigned char>> stack;
+    ScriptError err = SCRIPT_ERR_UNKNOWN_ERROR;
+    BaseSignatureChecker checker;
+    ScriptExecutionData p2tr_exec; // m_p2mr defaults to false
+    BOOST_CHECK(!EvalScript(stack, script, SCRIPT_VERIFY_NONE, checker, SigVersion::TAPSCRIPT, p2tr_exec, &err));
+    BOOST_CHECK_EQUAL(err, SCRIPT_ERR_PUSH_SIZE);
 }
 
 BOOST_AUTO_TEST_SUITE_END()
