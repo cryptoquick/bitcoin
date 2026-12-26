@@ -7,6 +7,7 @@
 
 #include <key.h>
 #include <key_io.h>
+#include <outputtype.h>
 #include <script/script.h>
 #include <test/util/json.h>
 #include <test/util/setup_common.h>
@@ -161,6 +162,39 @@ BOOST_AUTO_TEST_CASE(key_io_invalid)
             BOOST_CHECK_MESSAGE(!privkey.IsValid(), "IsValid privkey in mainnet:" + strTest);
         }
     }
+}
+
+
+BOOST_AUTO_TEST_CASE(p2mr_destination_and_output_type)
+{
+    SelectParams(ChainType::MAIN);
+    const uint256 merkle_root{uint256::ONE};
+    const WitnessV2P2MR dest{merkle_root};
+
+    // OutputTypeFromDestination must classify P2MR as BECH32M
+    const auto output_type = OutputTypeFromDestination(dest);
+    BOOST_REQUIRE(output_type.has_value());
+    BOOST_CHECK(*output_type == OutputType::BECH32M);
+
+    // Address encoding, decoding, and scriptPubKey round-trip
+    const std::string addr = EncodeDestination(dest);
+    BOOST_CHECK(addr.starts_with("bc1z"));
+    BOOST_CHECK(IsValidDestinationString(addr));
+
+    const CTxDestination decoded = DecodeDestination(addr);
+    BOOST_CHECK(IsValidDestination(decoded));
+    BOOST_REQUIRE(std::holds_alternative<WitnessV2P2MR>(decoded));
+    BOOST_CHECK(std::get<WitnessV2P2MR>(decoded) == dest);
+
+    const CScript spk = GetScriptForDestination(dest);
+    BOOST_CHECK_EQUAL(spk.size(), 34U);
+    BOOST_CHECK_EQUAL(spk[0], OP_2);
+    BOOST_CHECK_EQUAL(spk[1], 0x20);
+
+    CTxDestination extracted;
+    BOOST_CHECK(ExtractDestination(spk, extracted));
+    BOOST_REQUIRE(std::holds_alternative<WitnessV2P2MR>(extracted));
+    BOOST_CHECK(std::get<WitnessV2P2MR>(extracted) == dest);
 }
 
 BOOST_AUTO_TEST_SUITE_END()
