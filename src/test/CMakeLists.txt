@@ -77,6 +77,7 @@ add_executable(test_bitcoin
   peerman_tests.cpp
   pmt_tests.cpp
   policyestimator_tests.cpp
+  p2mr_signing_tests.cpp
   pool_tests.cpp
   pow_tests.cpp
   prevector_tests.cpp

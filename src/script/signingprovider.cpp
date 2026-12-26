@@ -57,6 +57,14 @@ bool HidingSigningProvider::GetTaprootBuilder(const XOnlyPubKey& output_key, Tap
 {
     return m_provider->GetTaprootBuilder(output_key, builder);
 }
+bool HidingSigningProvider::GetP2MRSpendData(const WitnessV2P2MR& output, TaprootSpendData& spenddata) const
+{
+    return m_provider->GetP2MRSpendData(output, spenddata);
+}
+bool HidingSigningProvider::GetP2MRBuilder(const WitnessV2P2MR& output, TaprootBuilder& builder) const
+{
+    return m_provider->GetP2MRBuilder(output, builder);
+}
 std::vector<CPubKey> HidingSigningProvider::GetMuSig2ParticipantPubkeys(const CPubKey& pubkey) const
 {
     if (m_hide_origin) return {};
@@ -111,6 +119,19 @@ bool FlatSigningProvider::GetTaprootBuilder(const XOnlyPubKey& output_key, Tapro
 {
     return LookupHelper(tr_trees, output_key, builder);
 }
+bool FlatSigningProvider::GetP2MRSpendData(const WitnessV2P2MR& output, TaprootSpendData& spenddata) const
+{
+    TaprootBuilder builder;
+    if (LookupHelper(p2mr_trees, output, builder)) {
+        spenddata = builder.GetP2MRSpendData();
+        return true;
+    }
+    return false;
+}
+bool FlatSigningProvider::GetP2MRBuilder(const WitnessV2P2MR& output, TaprootBuilder& builder) const
+{
+    return LookupHelper(p2mr_trees, output, builder);
+}
 
 std::vector<CPubKey> FlatSigningProvider::GetMuSig2ParticipantPubkeys(const CPubKey& pubkey) const
 {
@@ -153,6 +174,7 @@ FlatSigningProvider& FlatSigningProvider::Merge(FlatSigningProvider&& b)
     keys.merge(b.keys);
     origins.merge(b.origins);
     tr_trees.merge(b.tr_trees);
+    p2mr_trees.merge(b.p2mr_trees);
     aggregate_pubkeys.merge(b.aggregate_pubkeys);
     // We shouldn't be merging 2 different sessions, just overwrite with b's sessions.
     if (!musig2_secnonces) musig2_secnonces = b.musig2_secnonces;
@@ -354,6 +376,22 @@ bool MultiSigningProvider::GetTaprootBuilder(const XOnlyPubKey& output_key, Tapr
     return false;
 }
 
+bool MultiSigningProvider::GetP2MRSpendData(const WitnessV2P2MR& output, TaprootSpendData& spenddata) const
+{
+    for (const auto& provider: m_providers) {
+        if (provider->GetP2MRSpendData(output, spenddata)) return true;
+    }
+    return false;
+}
+
+bool MultiSigningProvider::GetP2MRBuilder(const WitnessV2P2MR& output, TaprootBuilder& builder) const
+{
+    for (const auto& provider: m_providers) {
+        if (provider->GetP2MRBuilder(output, builder)) return true;
+    }
+    return false;
+}
+
 /*static*/ TaprootBuilder::NodeInfo TaprootBuilder::Combine(NodeInfo&& a, NodeInfo&& b)
 {
     NodeInfo ret;
@@ -471,6 +509,12 @@ TaprootBuilder& TaprootBuilder::Finalize(const XOnlyPubKey& internal_key)
 
 WitnessV1Taproot TaprootBuilder::GetOutput() { return WitnessV1Taproot{m_output_key}; }
 
+WitnessV2P2MR TaprootBuilder::GetP2MROutput() const
+{
+    assert(IsComplete());
+    return WitnessV2P2MR{m_branch.size() == 0 ? uint256() : m_branch[0]->hash};
+}
+
 TaprootSpendData TaprootBuilder::GetSpendData() const
 {
     assert(IsComplete());
@@ -491,6 +535,28 @@ TaprootSpendData TaprootBuilder::GetSpendData() const
                 std::copy(leaf.merkle_branch[0].begin(),
                           leaf.merkle_branch[0].begin() + TAPROOT_CONTROL_NODE_SIZE * leaf.merkle_branch.size(),
                           control_block.begin() + TAPROOT_CONTROL_BASE_SIZE);
+            }
+            spd.scripts[{leaf.script, leaf.leaf_version}].insert(std::move(control_block));
+        }
+    }
+    return spd;
+}
+
+TaprootSpendData TaprootBuilder::GetP2MRSpendData() const
+{
+    assert(IsComplete());
+    TaprootSpendData spd;
+    spd.merkle_root = m_branch.size() == 0 ? uint256() : m_branch[0]->hash;
+    if (m_branch.size()) {
+        for (const auto& leaf : m_branch[0]->leaves) {
+            std::vector<unsigned char> control_block;
+            control_block.resize(P2MR_CONTROL_BASE_SIZE + TAPROOT_CONTROL_NODE_SIZE * leaf.merkle_branch.size());
+            // BIP 360: P2MR control block omits the internal key and sets the parity bit to 1 (0xc1 for tapscript).
+            control_block[0] = (leaf.leaf_version & TAPROOT_LEAF_MASK) | 1;
+            if (!leaf.merkle_branch.empty()) {
+                std::copy(leaf.merkle_branch[0].begin(),
+                          leaf.merkle_branch[0].begin() + TAPROOT_CONTROL_NODE_SIZE * leaf.merkle_branch.size(),
+                          control_block.begin() + P2MR_CONTROL_BASE_SIZE);
             }
             spd.scripts[{leaf.script, leaf.leaf_version}].insert(std::move(control_block));
         }
