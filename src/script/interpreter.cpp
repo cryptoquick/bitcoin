@@ -1983,212 +1983,85 @@ static bool VerifyOverloadedPqcChecksigDispatch(const valtype& sig, const valtyp
 
 // Handle SLH-DSA signature verification for OP_SUCCESS127
 template<typename T>
-static bool HandleSLHDSASignature(std::vector<valtype>& stack, const CScript& exec_script, script_verify_flags flags, const GenericTransactionSignatureChecker<T>& checker, ScriptExecutionData& execdata, ScriptError* serror)
+bool HandleSLHDSASignature(std::vector<valtype>& stack, const CScript& exec_script, script_verify_flags flags, const GenericTransactionSignatureChecker<T>& checker, ScriptExecutionData& execdata, ScriptError* serror)
 {
-    LogDebug(BCLog::VALIDATION, "SLH-DSA DEBUG: HandleSLHDSASignature called with stack size %zu, script size %zu\n", stack.size(), exec_script.size());
-    
-    // Add comparison debugging for different script formats
-    LogDebug(BCLog::VALIDATION, "SLH-DSA DEBUG: ===== SCRIPT FORMAT COMPARISON =====\n");
-    LogDebug(BCLog::VALIDATION, "SLH-DSA DEBUG: Current script size: %zu\n", exec_script.size());
-    if (exec_script.size() == 70) {
-        LogDebug(BCLog::VALIDATION, "SLH-DSA DEBUG: This is COMBINED format - comparing with SLH_DSA_ONLY behavior\n");
-    } else if (exec_script.size() == 34) {
-        LogDebug(BCLog::VALIDATION, "SLH-DSA DEBUG: This is SIMPLE format - should work like SLH_DSA_ONLY\n");
+    if (!checker.txdata) {
+        return set_error(serror, SCRIPT_ERR_SLHDSA_SIG);
     }
-    LogDebug(BCLog::VALIDATION, "SLH-DSA DEBUG: ===== END SCRIPT FORMAT COMPARISON =====\n");
-    
-    valtype signature;
-    valtype pubkey;
-    
-    // Support two script formats:
-    // Format 1 (simple): <32-byte-pubkey> OP_RESERVED (34 bytes)
-    // Format 2 (combined): <SCHNORR Pub Key> OP_CHECKSIG <SLH-DSA pub key> OP_SUBSTR OP_BOOLAND OP_VERIFY (70 bytes)
-    
-    if (exec_script.size() == 34) {
-        // Format 1: Simple SLH-DSA only script
-        LogDebug(BCLog::VALIDATION, "SLH-DSA DEBUG: Detected simple SLH-DSA script format (34 bytes)\n");
-        
-        if (stack.size() != 1) {
-            LogDebug(BCLog::VALIDATION, "SLH-DSA DEBUG: Expected stack size 1 for simple format, got %zu\n", stack.size());
-            return set_error(serror, SCRIPT_ERR_INVALID_STACK_OPERATION);
-        }
-        
-        signature = stack[0];
-        // Extract the 32-byte public key from the script (skip the OP_PUSHBYTES_32 opcode)
-        pubkey = valtype(exec_script.begin() + 1, exec_script.begin() + 33);
-        
-    } else if (exec_script.size() == 70) {
-        // Format 2: Combined Schnorr + SLH-DSA script
-        LogDebug(BCLog::VALIDATION, "SLH-DSA DEBUG: Detected combined Schnorr+SLH-DSA script format (70 bytes)\n");
-        
-        // Add detailed script format debugging
-        LogDebug(BCLog::VALIDATION, "SLH-DSA DEBUG: ===== SCRIPT FORMAT ANALYSIS =====\n");
-        LogDebug(BCLog::VALIDATION, "SLH-DSA DEBUG: Script size: %zu bytes\n", exec_script.size());
-        
-        LogDebug(BCLog::VALIDATION, "SLH-DSA DEBUG: Combined script format detected\n");
-        LogDebug(BCLog::VALIDATION, "SLH-DSA DEBUG: Schnorr pubkey (bytes 1-32): %s\n", HexStr(std::span<const uint8_t>(exec_script.begin() + 1, 32)).c_str());
-        
-        LogDebug(BCLog::VALIDATION, "SLH-DSA DEBUG: SLH-DSA pubkey (bytes 35-66): %s\n", HexStr(std::span<const uint8_t>(exec_script.begin() + 35, 32)).c_str());
-        LogDebug(BCLog::VALIDATION, "SLH-DSA DEBUG: ===== END SCRIPT FORMAT ANALYSIS =====\n");
-        
-        if (stack.size() == 1 && stack[0].size() == 7922) {
-            // Combined witness element: [schnorr_sig(64) + sighash(1) + slh_dsa_sig(7856) + sighash(1)]
-            LogDebug(BCLog::VALIDATION, "SLH-DSA DEBUG: Combined witness element detected, size: %zu\n", stack[0].size());
-            
-            valtype combined_sig = stack[0];
-            
-            // Extract Schnorr signature (first 64 bytes)
-            valtype schnorr_sig = valtype(combined_sig.begin(), combined_sig.begin() + 64);
-            LogDebug(BCLog::VALIDATION, "SLH-DSA DEBUG: Extracted Schnorr signature, size: %zu\n", schnorr_sig.size());
-            
-            // Extract SLH-DSA signature (skip schnorr + sighash, get next 7856 bytes)
-            valtype slh_dsa_sig = valtype(combined_sig.begin() + 65, combined_sig.begin() + 65 + 7856);
-            LogDebug(BCLog::VALIDATION, "SLH-DSA DEBUG: Extracted SLH-DSA signature, size: %zu\n", slh_dsa_sig.size());
-            
-            // Use the extracted SLH-DSA signature for verification
-            signature = slh_dsa_sig;
-            
-            LogDebug(BCLog::VALIDATION, "SLH-DSA DEBUG: Using extracted SLH-DSA signature for verification\n");
-        } else if (stack.size() == 2 && stack[0].size() == 64 && stack[1].size() == 7856) {
-            // Legacy format: [schnorr_sig, slh_dsa_sig]
-            LogDebug(BCLog::VALIDATION, "SLH-DSA DEBUG: Legacy format detected, using SLH-DSA signature from stack[1]\n");
-            signature = stack[1];
-        } else if (stack.size() >= 3) {
-            // Post-OP_CHECKSIG state: [slh_dsa_pubkey, schnorr_result, slh_dsa_sig, ...]
-            LogDebug(BCLog::VALIDATION, "SLH-DSA DEBUG: Post-OP_CHECKSIG state detected\n");
-            
-            // Check if Schnorr verification succeeded (stack[1])
-            if (stack[1].size() != 1 || stack[1][0] != 1) {
-                LogDebug(BCLog::VALIDATION, "SLH-DSA DEBUG: Schnorr verification failed, cannot proceed with SLH-DSA\n");
-                return set_error(serror, SCRIPT_ERR_SLHDSA_SIG);
-            }
-            
-        // Get SLH-DSA signature from stack[2]
-        signature = stack[2];
-        LogDebug(BCLog::VALIDATION, "SLH-DSA DEBUG: Using SLH-DSA signature from stack[2], size: %zu\n", signature.size());
-        
-        // Add detailed stack state debugging
-        LogDebug(BCLog::VALIDATION, "SLH-DSA DEBUG: ===== STACK STATE ANALYSIS =====\n");
-        LogDebug(BCLog::VALIDATION, "SLH-DSA DEBUG: Stack size: %zu\n", stack.size());
-        for (size_t i = 0; i < stack.size(); i++) {
-            LogDebug(BCLog::VALIDATION, "SLH-DSA DEBUG: Stack[%zu]: size=%zu, first_16_bytes=%s\n", 
-                      i, stack[i].size(), 
-                      HexStr(std::span<const uint8_t>(stack[i].data(), std::min(stack[i].size(), (size_t)16))).c_str());
-        }
-        LogDebug(BCLog::VALIDATION, "SLH-DSA DEBUG: ===== END STACK STATE ANALYSIS =====\n");
-        } else {
-            LogDebug(BCLog::VALIDATION, "SLH-DSA DEBUG: Unexpected stack state for combined format, size: %zu\n", stack.size());
-            return set_error(serror, SCRIPT_ERR_INVALID_STACK_OPERATION);
-        }
-        
-        // Extract SLH-DSA public key from the combined script
-        // Script format: OP_PUSHBYTES_32 <schnorr_pubkey> OP_CHECKSIG OP_PUSHBYTES_32 <slh_dsa_pubkey> OP_SUBSTR OP_BOOLAND OP_VERIFY
-        // SLH-DSA pubkey is at bytes 35-66 (after OP_PUSHBYTES_32 + 32-byte schnorr pubkey + OP_CHECKSIG + OP_PUSHBYTES_32)
-        if (exec_script[34] != 0x20) {  // Check for OP_PUSHBYTES_32 before SLH-DSA pubkey
-            LogDebug(BCLog::VALIDATION, "SLH-DSA DEBUG: Invalid script format, expected OP_PUSHBYTES_32 at position 34\n");
-            return set_error(serror, SCRIPT_ERR_BAD_OPCODE);
-        }
-        
-        pubkey = valtype(exec_script.begin() + 35, exec_script.begin() + 67);
-        LogDebug(BCLog::VALIDATION, "SLH-DSA DEBUG: Extracted SLH-DSA pubkey from combined script\n");
-        
-    } else {
-        LogDebug(BCLog::VALIDATION, "SLH-DSA DEBUG: Invalid script size %zu, expected 34 (simple) or 70 (combined)\n", exec_script.size());
-        return set_error(serror, SCRIPT_ERR_BAD_OPCODE);
-    }
-    
-    LogDebug(BCLog::VALIDATION, "SLH-DSA DEBUG: signature size=%zu, pubkey size=%zu\n", signature.size(), pubkey.size());
-    
-    // Validate signature size (SLH-DSA signatures are 7856 bytes)
-    if (signature.size() < 100) {
-        LogDebug(BCLog::VALIDATION, "SLH-DSA DEBUG: Invalid signature size %zu, expected >= 100\n", signature.size());
-        return set_error(serror, SCRIPT_ERR_SLHDSA_SIG_SIZE);
-    }
-    
-    // Extract hash type from signature (similar to Schnorr signatures)
-    uint8_t hashtype = SIGHASH_DEFAULT;
-    size_t sig_size = signature.size();
-    
-    // Handle potential signature size mismatch (7857 vs 7856 bytes)
-    // The extra byte is the hash type byte (similar to Schnorr)
-    if (sig_size == 7857) {
-        // Extract hash type from the last byte
-        hashtype = signature[sig_size - 1];
-        LogDebug(BCLog::VALIDATION, "SLH-DSA DEBUG: Extracted hash type from signature: 0x%02x (%u)\n", 
-                  hashtype, hashtype);
-        
-        sig_size = 7856;  // Strip the hash type byte
-        LogDebug(BCLog::VALIDATION, "SLH-DSA DEBUG: Stripping hash type byte from signature (7857 -> 7856 bytes)\n");
-    } else if (exec_script.size() == 70) {
-        // For P2MR combined Schnorr+SLH-DSA scripts (70 bytes), use SIGHASH_ALL
-        // This matches the behavior of the Rust implementation
-        hashtype = SIGHASH_ALL;
-        LogDebug(BCLog::VALIDATION, "SLH-DSA DEBUG: P2MR combined script detected, using SIGHASH_ALL (0x%02x)\n", hashtype);
-    }
-    
-    // Create message hash for SLH-DSA verification using the extracted hash type
-    uint256 message_hash;
-    
-    // Ensure execdata is properly initialized for SignatureHashSchnorr
+
     if (!execdata.m_codeseparator_pos_init) {
         execdata.m_codeseparator_pos = 0xFFFFFFFFUL;
         execdata.m_codeseparator_pos_init = true;
     }
-    
-    // Create the message hash using the extracted hash type (same as Schnorr signatures)
-    if (!CreateSLHDSAMessageHash(message_hash, execdata, *checker.txTo, checker.nIn, hashtype, *checker.txdata, checker.m_mdb)) {
-        LogDebug(BCLog::VALIDATION, "SLH-DSA DEBUG: Failed to create message hash with hashtype 0x%02x\n", hashtype);
+
+    valtype signature;
+    valtype pubkey;
+
+    // Support two script formats:
+    // Format 1 (simple, 34 bytes): <32-byte SLH-DSA pubkey> OP_SUBSTR
+    // Format 2 (combined, 70 bytes): <32-byte Schnorr pubkey> OP_CHECKSIG <32-byte SLH-DSA pubkey> OP_SUBSTR OP_BOOLAND OP_VERIFY
+    if (exec_script.size() == 34) {
+        if (exec_script[0] != 0x20 || exec_script[33] != OP_SUBSTR) {
+            return set_error(serror, SCRIPT_ERR_BAD_OPCODE);
+        }
+        if (stack.size() != 1) {
+            return set_error(serror, SCRIPT_ERR_INVALID_STACK_OPERATION);
+        }
+        signature = stack[0];
+        pubkey = valtype(exec_script.begin() + 1, exec_script.begin() + 33);
+    } else if (exec_script.size() == 70) {
+        if (exec_script[0] != 0x20 || exec_script[33] != OP_CHECKSIG ||
+            exec_script[34] != 0x20 || exec_script[67] != OP_SUBSTR ||
+            exec_script[68] != OP_BOOLAND || exec_script[69] != OP_VERIFY) {
+            return set_error(serror, SCRIPT_ERR_BAD_OPCODE);
+        }
+
+        const valtype schnorr_pubkey(exec_script.begin() + 1, exec_script.begin() + 33);
+        valtype schnorr_sig;
+
+        if (stack.size() == 1 && stack[0].size() == 7922) {
+            // Combined witness element: [schnorr_sig(64) + schnorr_hashtype(1) + slh_dsa_sig(7856) + slh_dsa_hashtype(1)]
+            const valtype& combined_sig = stack[0];
+            schnorr_sig = valtype(combined_sig.begin(), combined_sig.begin() + 65);
+            signature = valtype(combined_sig.begin() + 65, combined_sig.end());
+        } else if (stack.size() == 2 &&
+                   (stack[0].size() == 64 || stack[0].size() == 65) &&
+                   (stack[1].size() == 7856 || stack[1].size() == 7857)) {
+            // Two-element witness: [schnorr_sig(64|65), slh_dsa_sig(7856|7857)]
+            schnorr_sig = stack[0];
+            signature = stack[1];
+        } else {
+            return set_error(serror, SCRIPT_ERR_INVALID_STACK_OPERATION);
+        }
+
+        // Verify the Schnorr signature before verifying SLH-DSA.
+        if (!checker.CheckSchnorrSignature(schnorr_sig, schnorr_pubkey, SigVersion::TAPSCRIPT, execdata, serror)) {
+            return false;
+        }
+
+        pubkey = valtype(exec_script.begin() + 35, exec_script.begin() + 67);
+    } else {
+        return set_error(serror, SCRIPT_ERR_BAD_OPCODE);
+    }
+
+    // Extract hash type from SLH-DSA signature (same rule as BIP-341/342 Schnorr: explicit trailing 0x00 is invalid).
+    uint8_t hashtype = SIGHASH_DEFAULT;
+    size_t sig_size = signature.size();
+    if (sig_size == SLH_DSA_SHA2_128S_SIGNATURE_SIZE + 1) {
+        hashtype = signature.back();
+        if (hashtype == SIGHASH_DEFAULT) {
+            return set_error(serror, SCRIPT_ERR_SCHNORR_SIG_HASHTYPE);
+        }
+        sig_size = SLH_DSA_SHA2_128S_SIGNATURE_SIZE;
+    } else if (sig_size != SLH_DSA_SHA2_128S_SIGNATURE_SIZE) {
+        return set_error(serror, SCRIPT_ERR_SLHDSA_SIG_SIZE);
+    }
+
+    uint256 message_hash;
+    if (!CreateSLHDSAMessageHash(message_hash, execdata, *checker.txTo, checker.nIn, hashtype, *checker.txdata, MissingDataBehavior::FAIL)) {
         return set_error(serror, SCRIPT_ERR_SLHDSA_SIG);
     }
-    
-    LogDebug(BCLog::VALIDATION, "SLH-DSA DEBUG: Created message hash with hashtype 0x%02x: %s\n", 
-              hashtype, message_hash.ToString().c_str());
-    
-    // Add comprehensive debugging
-    LogDebug(BCLog::VALIDATION, "SLH-DSA DEBUG: ===== DETAILED DEBUGGING =====\n");
-    LogDebug(BCLog::VALIDATION, "SLH-DSA DEBUG: Script size: %zu bytes\n", exec_script.size());
-    LogDebug(BCLog::VALIDATION, "SLH-DSA DEBUG: Stack size: %zu\n", stack.size());
-    LogDebug(BCLog::VALIDATION, "SLH-DSA DEBUG: Flags: 0x%x\n", flags.as_int());
-    
-    // Debug the exact message being hashed
-    LogDebug(BCLog::VALIDATION, "SLH-DSA DEBUG: Message hash bytes (hex): %s\n", HexStr(message_hash).c_str());
-    
-    // Debug signature details
-    LogDebug(BCLog::VALIDATION, "SLH-DSA DEBUG: Signature bytes (first 32): %s\n", 
-              HexStr(std::span<const uint8_t>(signature.begin(), std::min(signature.size(), (size_t)32))).c_str());
-    
-    // Debug public key details
-    LogDebug(BCLog::VALIDATION, "SLH-DSA DEBUG: Public key bytes (hex): %s\n", HexStr(pubkey).c_str());
-    
-    LogDebug(BCLog::VALIDATION, "SLH-DSA DEBUG: ===== END DETAILED DEBUGGING =====\n");
-    
-    LogDebug(BCLog::VALIDATION, "SLH-DSA DEBUG: Using algorithm BITCOIN_PQC_SLH_DSA_SHA2_128S\n");
-    LogDebug(BCLog::VALIDATION, "SLH-DSA DEBUG: Full Pubkey: %s\n", HexStr(pubkey).c_str());
-    LogDebug(BCLog::VALIDATION, "SLH-DSA DEBUG: Full Message hash (sighash): %s\n", HexStr(message_hash).c_str());
-    LogDebug(BCLog::VALIDATION, "SLH-DSA DEBUG: Signature (first 16 bytes): %s\n", HexStr(std::span<const uint8_t>(signature.data(), 16)).c_str());
-    LogDebug(BCLog::VALIDATION, "SLH-DSA DEBUG: Signature (last 16 bytes): %s\n", HexStr(std::span<const uint8_t>(signature.data() + signature.size() - 16, 16)).c_str());
-    
-    // Debug: Check sizes match library expectations
-    LogDebug(BCLog::VALIDATION, "SLH-DSA DEBUG: Pubkey size: %zu bytes (expected: 32)\n", pubkey.size());
-    LogDebug(BCLog::VALIDATION, "SLH-DSA DEBUG: Signature size: %zu bytes (expected: 7856)\n", signature.size());
-    LogDebug(BCLog::VALIDATION, "SLH-DSA DEBUG: Message hash size: %zu bytes (expected: 32)\n", message_hash.size());
-    
-    // Add transaction context debugging
-    LogDebug(BCLog::VALIDATION, "SLH-DSA DEBUG: ===== TRANSACTION CONTEXT =====\n");
-    LogDebug(BCLog::VALIDATION, "SLH-DSA DEBUG: Hashtype: 0x%02x\n", hashtype);
-    LogDebug(BCLog::VALIDATION, "SLH-DSA DEBUG: Message hash size: %zu\n", message_hash.size());
-    LogDebug(BCLog::VALIDATION, "SLH-DSA DEBUG: Message hash (reversed for display): %s\n", HexStr(message_hash).c_str());
 
-    // Debug the exact bytes being passed to slh_dsa_sha2_128s_verify
-    LogDebug(BCLog::VALIDATION, "SLH-DSA DEBUG: About to call slh_dsa_sha2_128s_verify with:\n");
-    LogDebug(BCLog::VALIDATION, "SLH-DSA DEBUG: - Signature: %s...%s\n", 
-          HexStr(std::span<const uint8_t>(signature.data(), 16)).c_str(),
-          HexStr(std::span<const uint8_t>(signature.data() + signature.size() - 16, 16)).c_str());
-    LogDebug(BCLog::VALIDATION, "SLH-DSA DEBUG: - Public key: %s\n", HexStr(pubkey).c_str());
-    LogDebug(BCLog::VALIDATION, "SLH-DSA DEBUG: - Message hash: %s\n", HexStr(message_hash).c_str());
-    LogDebug(BCLog::VALIDATION, "SLH-DSA DEBUG: ===== END TRANSACTION CONTEXT =====\n");
-    
-    // Use the low-level SLH-DSA function directly (matches our 32-byte pubkeys and 7856-byte signatures)
     int result = slh_dsa_sha2_128s_verify(
         signature.data(),
         sig_size,
@@ -2196,35 +2069,24 @@ static bool HandleSLHDSASignature(std::vector<valtype>& stack, const CScript& ex
         message_hash.size(),
         pubkey.data()
     );
-    
-    LogDebug(BCLog::VALIDATION, "SLH-DSA DEBUG: slh_dsa_sha2_128s_verify returned: %d\n", result);
-    
     if (result != 0) {
-        LogDebug(BCLog::VALIDATION, "SLH-DSA DEBUG: SLH-DSA signature verification failed with error %d\n", result);
         return set_error(serror, SCRIPT_ERR_SLHDSA_SIG);
     }
-    
-    LogDebug(BCLog::VALIDATION, "SLH-DSA DEBUG: SLH-DSA signature verification successful!\n");
-    
-    // Handle stack based on script format
-    if (exec_script.size() == 34) {
-        // Simple format: clear stack and push success
-        stack.clear();
-        stack.emplace_back(1, 1); // success
-    } else if (exec_script.size() == 70) {
-        // Combined format: handle both pre and post OP_CHECKSIG states
-        if (stack.size() == 2 && stack[0].size() == 64 && stack[1].size() == 7856) {
-            // Pre-OP_CHECKSIG state: [schnorr_sig, slh_dsa_sig] -> [schnorr_sig, slh_dsa_result]
-            stack[1] = valtype(1, 1); // Replace SLH-DSA signature with success result
-        } else if (stack.size() >= 3) {
-            // Post-OP_CHECKSIG state: [slh_dsa_pubkey, schnorr_result, slh_dsa_sig, ...] -> [slh_dsa_pubkey, schnorr_result, slh_dsa_result, ...]
-            stack[2] = valtype(1, 1); // Replace SLH-DSA signature with success result
-        } else {
-            LogDebug(BCLog::VALIDATION, "SLH-DSA DEBUG: Unexpected stack size %zu for combined format\n", stack.size());
-        }
-    }
-    
+
+    stack.clear();
+    stack.emplace_back(1, 1);
     return set_success(serror);
+}
+
+static bool HandleSLHDSASignatureDispatch(std::vector<valtype>& stack, const CScript& exec_script, script_verify_flags flags, const BaseSignatureChecker& checker, ScriptExecutionData& execdata, ScriptError* serror)
+{
+    if (const auto* tx = dynamic_cast<const GenericTransactionSignatureChecker<CTransaction>*>(&checker)) {
+        return HandleSLHDSASignature(stack, exec_script, flags, *tx, execdata, serror);
+    }
+    if (const auto* mtx = dynamic_cast<const GenericTransactionSignatureChecker<CMutableTransaction>*>(&checker)) {
+        return HandleSLHDSASignature(stack, exec_script, flags, *mtx, execdata, serror);
+    }
+    return set_error(serror, SCRIPT_ERR_SLHDSA_SIG);
 }
 
 // explicit instantiation
@@ -2274,42 +2136,16 @@ static bool ExecuteWitnessScript(const std::span<const valtype>& stack_span, con
                         LogDebug(BCLog::VALIDATION, "SLH-DSA DEBUG: - OP_SUBSTR (SLH-DSA verification)\n");
                         LogDebug(BCLog::VALIDATION, "SLH-DSA DEBUG: ===== END EXECUTION FLOW ANALYSIS =====\n");
                         
-                        // For combined format, we need to handle the case where OP_CHECKSIG hasn't been executed yet
-                        // The stack might be: [schnorr_sig, slh_dsa_sig] or [slh_dsa_pubkey, schnorr_result, slh_dsa_sig]
-                        // Or the new combined format: [combined_sig(7922 bytes)]
-                        if (stack.size() == 1 && stack[0].size() == 7922) {
-                            LogDebug(BCLog::VALIDATION, "SLH-DSA DEBUG: Detected combined witness element (7922 bytes), proceeding with SLH-DSA verification\n");
+                        // Combined 70-byte Schnorr+SLH-DSA leaf requires either:
+                        // - 1 combined element of 7922 bytes: [schnorr(64) + hashtype(1) + slh_dsa(7856) + hashtype(1)]
+                        // - 2 elements: [schnorr_sig(64|65), slh_dsa_sig(7856|7857)]
+                        if ((stack.size() == 1 && stack[0].size() == 7922) ||
+                            (stack.size() == 2 &&
+                             (stack[0].size() == 64 || stack[0].size() == 65) &&
+                             (stack[1].size() == 7856 || stack[1].size() == 7857))) {
                             found_op_success127 = true;
-                            const auto* tx_checker = dynamic_cast<const GenericTransactionSignatureChecker<CTransaction>*>(&checker);
-                            if (!tx_checker) {
-                                LogDebug(BCLog::VALIDATION, "SLH-DSA DEBUG: Failed to cast checker to transaction checker\n");
-                                return set_error(serror, SCRIPT_ERR_SLHDSA_SIG);
-                            }
-                            return HandleSLHDSASignature(stack, exec_script, flags, *tx_checker, execdata, serror);
-                        } else if (stack.size() == 2 && stack[0].size() == 64 && stack[1].size() == 7856) {
-                            LogDebug(BCLog::VALIDATION, "SLH-DSA DEBUG: Detected pre-OP_CHECKSIG state, Schnorr sig and SLH-DSA sig present\n");
-                            LogDebug(BCLog::VALIDATION, "SLH-DSA DEBUG: This suggests OP_CHECKSIG failed or wasn't executed properly\n");
-                            LogDebug(BCLog::VALIDATION, "SLH-DSA DEBUG: Proceeding with SLH-DSA verification anyway for debugging\n");
-                            found_op_success127 = true;
-                            const auto* tx_checker = dynamic_cast<const GenericTransactionSignatureChecker<CTransaction>*>(&checker);
-                            if (!tx_checker) {
-                                LogDebug(BCLog::VALIDATION, "SLH-DSA DEBUG: Failed to cast checker to transaction checker\n");
-                                return set_error(serror, SCRIPT_ERR_SLHDSA_SIG);
-                            }
-                            return HandleSLHDSASignature(stack, exec_script, flags, *tx_checker, execdata, serror);
-                        } else if (stack.size() >= 3 && stack[1].size() == 1 && stack[1][0] == 1 && stack[2].size() >= 7856) {
-                            LogDebug(BCLog::VALIDATION, "SLH-DSA DEBUG: Schnorr verification succeeded and SLH-DSA signature found, proceeding\n");
-                            found_op_success127 = true;
-                            const auto* tx_checker = dynamic_cast<const GenericTransactionSignatureChecker<CTransaction>*>(&checker);
-                            if (!tx_checker) {
-                                LogDebug(BCLog::VALIDATION, "SLH-DSA DEBUG: Failed to cast checker to transaction checker\n");
-                                return set_error(serror, SCRIPT_ERR_SLHDSA_SIG);
-                            }
-                            return HandleSLHDSASignature(stack, exec_script, flags, *tx_checker, execdata, serror);
+                            return HandleSLHDSASignatureDispatch(stack, exec_script, flags, checker, execdata, serror);
                         } else {
-                            LogDebug(BCLog::VALIDATION, "SLH-DSA DEBUG: Invalid stack state - Schnorr result: %s, SLH-DSA sig size: %zu\n", 
-                                      stack.size() >= 2 ? (stack[1].size() == 1 && stack[1][0] == 1 ? "success" : "failed") : "missing",
-                                      stack.size() >= 3 ? stack[2].size() : 0);
                             return set_error(serror, SCRIPT_ERR_SLHDSA_SIG);
                         }
                     } else if (is_simple_format) {
@@ -2317,12 +2153,7 @@ static bool ExecuteWitnessScript(const std::span<const valtype>& stack_span, con
                         if (stack.size() >= 1 && stack[0].size() >= 7856) {
                             LogDebug(BCLog::VALIDATION, "SLH-DSA DEBUG: Large signature detected (%zu bytes), calling HandleSLHDSASignature\n", stack[0].size());
                             found_op_success127 = true;
-                            const auto* tx_checker = dynamic_cast<const GenericTransactionSignatureChecker<CTransaction>*>(&checker);
-                            if (!tx_checker) {
-                                LogDebug(BCLog::VALIDATION, "SLH-DSA DEBUG: Failed to cast checker to transaction checker\n");
-                                return set_error(serror, SCRIPT_ERR_SLHDSA_SIG);
-                            }
-                            return HandleSLHDSASignature(stack, exec_script, flags, *tx_checker, execdata, serror);
+                            return HandleSLHDSASignatureDispatch(stack, exec_script, flags, checker, execdata, serror);
                         } else {
                             LogDebug(BCLog::VALIDATION, "SLH-DSA DEBUG: OP_SUBSTR found but signature size %zu < 7856, treating as normal OP_SUCCESS\n", 
                                       stack.size() > 0 ? stack[0].size() : 0);

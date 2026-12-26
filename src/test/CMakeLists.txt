@@ -98,6 +98,7 @@ add_executable(test_bitcoin
   script_tests.cpp
   scriptnum_tests.cpp
   p2mr_tapscript_element_size_tests.cpp
+  p2mr_slhdsa_hybrid_tests.cpp
   test_slh_dsa_keygen.cpp
   serfloat_tests.cpp
   serialize_tests.cpp
