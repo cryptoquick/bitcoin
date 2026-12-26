@@ -125,30 +125,19 @@ static void AssetTest(const UniValue& test, SignatureCache& signature_cache)
             // "final": true tests are valid for all flags. Others are only valid with flags that are
             // a subset of test_flags.
             if (fin || ((flags & test_flags) == flags)) {
-                // Check if this is a P2MR script (witness version 2, 32-byte program)
-                bool is_p2mr_script = false;
-                if (prevouts[idx].scriptPubKey.size() >= 2 && 
-                    prevouts[idx].scriptPubKey[0] == 0x53 && // witness version 2
-                    prevouts[idx].scriptPubKey[1] == 0x20 && // 32-byte program
-                    tx.vin[idx].scriptSig.empty()) {  // P2MR should have empty ScriptSig
-                    is_p2mr_script = true;
-                }
-                
+                // Check if this is a native P2MR script (witness version 2, 32-byte program: OP_2 <32 bytes>)
+                const bool is_p2mr_script =
+                    prevouts[idx].scriptPubKey.size() == 34 &&
+                    prevouts[idx].scriptPubKey[0] == OP_2 &&
+                    prevouts[idx].scriptPubKey[1] == 0x20 &&
+                    tx.vin[idx].scriptSig.empty();
+
                 // For P2MR scripts, only run with P2MR flags, not Taproot flags
                 if (is_p2mr_script && (flags & SCRIPT_VERIFY_TAPROOT)) {
                     continue; // Skip Taproot validation for P2MR scripts
                 }
-                
+
                 bool ret = VerifyScript(tx.vin[idx].scriptSig, prevouts[idx].scriptPubKey, &tx.vin[idx].scriptWitness, flags, txcheck, nullptr);
-                if (!ret) {
-                    // Debug output to see what's failing
-                    std::cout << "ScriptSig: " << HexStr(tx.vin[idx].scriptSig) << std::endl;
-                    std::cout << "ScriptPubKey: " << HexStr(prevouts[idx].scriptPubKey) << std::endl;
-                    std::cout << "Current Flags: " << flags.as_int() << std::endl;
-                    std::cout << "All flags: " << test_flags.as_int() << std::endl;
-                    std::cout << "Witness size: " << tx.vin[idx].scriptWitness.stack.size() << std::endl;
-                    std::cout << "Is P2MR: " << (is_p2mr_script ? "true" : "false") << std::endl;
-                }
                 BOOST_CHECK(ret);
             }
         }
