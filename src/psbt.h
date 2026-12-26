@@ -811,8 +811,11 @@ public:
                 }
                 case PSBT_IN_TAP_LEAF_SCRIPT:
                 {
-                    if (key.size() < 34) {
-                        throw std::ios_base::failure("Input Taproot leaf script key is not at least 34 bytes");
+                    // Taproot control blocks are 33 + 32*m bytes (key size >= 34), while
+                    // BIP-360 P2MR control blocks omit the 32-byte internal key and are
+                    // 1 + 32*m bytes (key size >= 2). Both satisfy (key.size() - 2) % 32 == 0.
+                    if (key.size() < 2) {
+                        throw std::ios_base::failure("Input Taproot leaf script key is not at least 2 bytes");
                     } else if ((key.size() - 2) % 32 != 0) {
                         throw std::ios_base::failure("Input Taproot leaf script key's control block size is not valid");
                     }

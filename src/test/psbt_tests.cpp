@@ -216,4 +216,131 @@ BOOST_AUTO_TEST_CASE(merge_proprietary_fields)
     BOOST_CHECK(output_it->value == right_prop.value);
 }
 
+
+BOOST_AUTO_TEST_CASE(p2mr_script_is_pay_to_p2mr)
+{
+    const std::vector<unsigned char> root32(32, 0x42);
+    const CScript p2mr = CScript() << OP_2 << root32;
+    BOOST_CHECK(p2mr.IsPayToP2MR());
+    BOOST_CHECK(!p2mr.IsPayToTaproot());
+
+    // Wrong witness version
+    BOOST_CHECK(!(CScript() << OP_1 << root32).IsPayToP2MR());
+    BOOST_CHECK(!(CScript() << OP_3 << root32).IsPayToP2MR());
+    BOOST_CHECK(!(CScript() << OP_0 << root32).IsPayToP2MR());
+
+    // Wrong witness program length
+    BOOST_CHECK(!(CScript() << OP_2 << std::vector<unsigned char>(31, 0x42)).IsPayToP2MR());
+    BOOST_CHECK(!(CScript() << OP_2 << std::vector<unsigned char>(33, 0x42)).IsPayToP2MR());
+    BOOST_CHECK(!(CScript() << OP_2 << std::vector<unsigned char>(20, 0x42)).IsPayToP2MR());
+}
+
+BOOST_AUTO_TEST_CASE(psbt_p2mr_control_block_roundtrip)
+{
+    CMutableTransaction tx;
+    tx.vin.emplace_back(COutPoint{});
+    tx.vout.emplace_back(0, CScript{});
+
+    // Single-leaf P2MR control block (1 byte: leaf version only, no 32-byte internal key)
+    // and multi-leaf P2MR control block (33 bytes: leaf version + 32-byte sibling hash)
+    const std::vector<unsigned char> leaf_script{OP_TRUE};
+    const std::vector<unsigned char> cb_single{0xc0};
+    const std::vector<unsigned char> cb_two_leaf = []() {
+        std::vector<unsigned char> cb{0xc0};
+        cb.insert(cb.end(), 32, 0xab);
+        return cb;
+    }();
+
+    PartiallySignedTransaction psbt(tx);
+    psbt.inputs[0].m_tap_scripts[{leaf_script, 0xc0}].insert(cb_single);
+    psbt.inputs[0].m_tap_scripts[{leaf_script, 0xc0}].insert(cb_two_leaf);
+
+    DataStream ss{};
+    ss << psbt;
+
+    PartiallySignedTransaction decoded(deserialize, ss);
+
+    BOOST_REQUIRE_EQUAL(decoded.inputs.size(), 1U);
+    const auto it = decoded.inputs[0].m_tap_scripts.find({leaf_script, 0xc0});
+    BOOST_REQUIRE(it != decoded.inputs[0].m_tap_scripts.end());
+    BOOST_CHECK(it->second.contains(cb_single));
+    BOOST_CHECK(it->second.contains(cb_two_leaf));
+
+    // Invalid control block lengths (0 bytes or non-multiple of 32 after leaf version byte) must still fail
+    for (const size_t bad_cb_len : {size_t{0}, size_t{2}, size_t{32}, size_t{34}}) {
+        PartiallySignedTransaction bad_psbt(tx);
+        bad_psbt.inputs[0].m_tap_scripts[{leaf_script, 0xc0}].insert(std::vector<unsigned char>(bad_cb_len, 0xc0));
+        DataStream bad_ss{};
+        bad_ss << bad_psbt;
+        BOOST_CHECK_THROW(PartiallySignedTransaction(deserialize, bad_ss), std::ios_base::failure);
+    }
+}
+
+BOOST_AUTO_TEST_CASE(psbt_p2mr_sighash_handling)
+{
+    const std::vector<unsigned char> root32(32, 0x11);
+    const CScript p2mr_spk = CScript() << OP_2 << root32;
+
+    CMutableTransaction tx;
+    tx.vin.emplace_back(COutPoint{Txid::FromUint256(uint256::ONE), 0});
+    tx.vout.emplace_back(1000, p2mr_spk);
+
+    const XOnlyPubKey dummy_xonly{uint256::ONE};
+    const uint256 dummy_leaf{uint256::ONE};
+    const std::vector<unsigned char> sig_default(64, 0xaa);
+    std::vector<unsigned char> sig_all(65, 0xbb);
+    sig_all[64] = SIGHASH_ALL;
+
+    // 1. Default sighash for P2MR must be SIGHASH_DEFAULT (accepts 64-byte sig, leaves input.sighash_type unset)
+    {
+        PartiallySignedTransaction psbt(tx);
+        psbt.inputs[0].witness_utxo = CTxOut{2000, p2mr_spk};
+        psbt.inputs[0].m_tap_script_sigs.emplace(std::make_pair(dummy_xonly, dummy_leaf), sig_default);
+
+        PSBTError err = SignPSBTInput(DUMMY_SIGNING_PROVIDER, psbt, 0, /*txdata=*/nullptr, /*options=*/{});
+        BOOST_CHECK(err != PSBTError::SIGHASH_MISMATCH);
+        BOOST_CHECK(!psbt.inputs[0].sighash_type.has_value());
+    }
+
+    // 2. Existing 65-byte SIGHASH_ALL sig without explicit options.sighash_type must fail with SIGHASH_MISMATCH
+    {
+        PartiallySignedTransaction psbt(tx);
+        psbt.inputs[0].witness_utxo = CTxOut{2000, p2mr_spk};
+        psbt.inputs[0].m_tap_script_sigs.emplace(std::make_pair(dummy_xonly, dummy_leaf), sig_all);
+
+        PSBTError err = SignPSBTInput(DUMMY_SIGNING_PROVIDER, psbt, 0, /*txdata=*/nullptr, /*options=*/{});
+        BOOST_CHECK(err == PSBTError::SIGHASH_MISMATCH);
+    }
+
+    // 3. Explicit SIGHASH_ALL on a P2MR input must record input.sighash_type = SIGHASH_ALL and accept 65-byte sig
+    {
+        PartiallySignedTransaction psbt(tx);
+        psbt.inputs[0].witness_utxo = CTxOut{2000, p2mr_spk};
+        psbt.inputs[0].m_tap_script_sigs.emplace(std::make_pair(dummy_xonly, dummy_leaf), sig_all);
+
+        PSBTError err = SignPSBTInput(DUMMY_SIGNING_PROVIDER, psbt, 0, /*txdata=*/nullptr, {.sighash_type = SIGHASH_ALL});
+        BOOST_CHECK(err != PSBTError::SIGHASH_MISMATCH);
+        BOOST_REQUIRE(psbt.inputs[0].sighash_type.has_value());
+        BOOST_CHECK_EQUAL(*psbt.inputs[0].sighash_type, SIGHASH_ALL);
+    }
+}
+
+BOOST_AUTO_TEST_CASE(psbt_p2mr_output_tap_tree_roundtrip)
+{
+    PSBTOutput out(/*psbt_version=*/0, /*amount=*/0, CScript{});
+    out.m_tap_tree.emplace_back(uint8_t{0}, uint8_t{0xc0}, std::vector<unsigned char>{OP_TRUE});
+    BOOST_CHECK(out.m_tap_internal_key.IsNull());
+
+    SignatureData sigdata;
+    out.FillSignatureData(sigdata);
+    BOOST_REQUIRE(sigdata.tr_builder.has_value());
+    BOOST_CHECK(sigdata.tr_builder->HasScripts());
+    BOOST_CHECK(sigdata.tr_spenddata.internal_key.IsNull());
+
+    PSBTOutput out2(/*psbt_version=*/0, /*amount=*/0, CScript{});
+    out2.FromSignatureData(sigdata);
+    BOOST_CHECK(out2.m_tap_internal_key.IsNull());
+    BOOST_CHECK(out2.m_tap_tree == out.m_tap_tree);
+}
+
 BOOST_AUTO_TEST_SUITE_END()
