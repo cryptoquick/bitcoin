@@ -168,26 +168,8 @@ TxoutType Solver(const CScript& scriptPubKey, std::vector<std::vector<unsigned c
             return TxoutType::WITNESS_V1_TAPROOT;
         }
         if (witnessversion == 2 && witnessprogram.size() == WITNESS_V2_P2MR_SIZE) {
-            // Only classify as P2MR if this is a native witness output (not a redeem script)
-            // Check if this looks like a redeem script (P2SH-wrapped)
-            bool is_likely_redeem_script = false;
-            
-            // If this is being called in P2SH context, the script might be a redeem script
-            // We can check if the script has characteristics of a redeem script
-            if (scriptPubKey.size() > 34 && scriptPubKey[0] == 0x22) {
-                // This looks like a pushed redeem script (0x22 = 34 bytes)
-                is_likely_redeem_script = true;
-            }
-            
-            if (!is_likely_redeem_script) {
-                vSolutionsRet.push_back(std::move(witnessprogram));
-                return TxoutType::WITNESS_V2_P2MR;
-            } else {
-                // Treat as WITNESS_UNKNOWN if it looks like a redeem script
-                vSolutionsRet.push_back(std::vector<unsigned char>{(unsigned char)witnessversion});
-                vSolutionsRet.push_back(std::move(witnessprogram));
-                return TxoutType::WITNESS_UNKNOWN;
-            }
+            vSolutionsRet.push_back(std::move(witnessprogram));
+            return TxoutType::WITNESS_V2_P2MR;
         }
         if (scriptPubKey.IsPayToAnchor()) {
             return TxoutType::ANCHOR;
