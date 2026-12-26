@@ -4,6 +4,7 @@
 
 #include <consensus/amount.h>
 #include <pubkey.h>
+#include <script/interpreter.h>
 #include <test/fuzz/util.h>
 #include <test/util/script.h>
 #include <util/check.h>
@@ -224,7 +225,12 @@ CTxDestination ConsumeTxDestination(FuzzedDataProvider& fuzzed_data_provider) no
             if (program.size() < 2) {
                 program = {0, 0};
             }
-            tx_destination = WitnessUnknown{fuzzed_data_provider.ConsumeIntegralInRange<unsigned int>(2, 16), program};
+            const unsigned int version{fuzzed_data_provider.ConsumeIntegralInRange<unsigned int>(2, 16)};
+            if (version == 2 && program.size() == WITNESS_V2_P2MR_SIZE) {
+                // Witness v2 with a 32-byte program is WitnessV2P2MR, not WitnessUnknown.
+                program.pop_back();
+            }
+            tx_destination = WitnessUnknown{version, program};
         })};
     Assert(call_size == std::variant_size_v<CTxDestination>);
     return tx_destination;

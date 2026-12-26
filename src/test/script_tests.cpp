@@ -2,10 +2,12 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
+#include <addresstype.h>
 #include <common/system.h>
 #include <compressor.h>
 #include <core_io.h>
 #include <key.h>
+#include <key_io.h>
 #include <rpc/util.h>
 #include <script/interpreter.h>
 #include <script/script.h>
@@ -1731,6 +1733,64 @@ BOOST_AUTO_TEST_CASE(formatscriptflags)
     BOOST_CHECK_EQUAL(FormatScriptFlags(SCRIPT_VERIFY_TAPROOT | script_verify_flags::from_int(1u<<27)), "TAPROOT,0x08000000");
     BOOST_CHECK_EQUAL(FormatScriptFlags(SCRIPT_VERIFY_TAPROOT | script_verify_flags::from_int((1u<<28) | (1ull<<58))), "TAPROOT,0x400000010000000");
     BOOST_CHECK_EQUAL(FormatScriptFlags(script_verify_flags::from_int(1u<<26)), "0x04000000");
+}
+
+
+BOOST_AUTO_TEST_CASE(p2mr_addresstype_and_roundtrip)
+{
+    const CScript leaf_script = CScript() << OP_TRUE;
+    const WitnessV2P2MR p2mr_dest{leaf_script};
+    const uint256 expected_merkle_root = ComputeTapleafHash(TAPROOT_LEAF_TAPSCRIPT, leaf_script);
+    const WitnessV0ScriptHash p2wsh_hash{leaf_script};
+
+    // Single-leaf WitnessV2P2MR(script) must commit to the BIP-360 TapLeaf Merkle root, not plain SHA256(script).
+    BOOST_CHECK_EQUAL(uint256{p2mr_dest}, expected_merkle_root);
+    BOOST_CHECK(uint256{p2mr_dest} != uint256{p2wsh_hash});
+
+    // Spending the generated P2MR scriptPubKey with a 1-byte BIP-360 control block must succeed.
+    const CScript spk = GetScriptForDestination(p2mr_dest);
+    const CScriptWitness witness = [&] {
+        CScriptWitness w;
+        w.stack.emplace_back(leaf_script.begin(), leaf_script.end());
+        w.stack.emplace_back(std::vector<unsigned char>{P2MR_LEAF_TAPSCRIPT});
+        return w;
+    }();
+    const script_verify_flags p2mr_flags = SCRIPT_VERIFY_P2SH | SCRIPT_VERIFY_WITNESS | SCRIPT_VERIFY_TAPROOT | SCRIPT_VERIFY_P2MR;
+    {
+        const CTransaction tx_credit{BuildCreditingTransaction(spk, 0)};
+        CMutableTransaction tx_spend = BuildSpendingTransaction(CScript{}, witness, tx_credit);
+        ScriptError err;
+        BOOST_CHECK(VerifyScript(CScript{}, spk, &witness, p2mr_flags,
+            MutableTransactionSignatureChecker(&tx_spend, 0, tx_credit.vout[0].nValue, MissingDataBehavior::ASSERT_FAIL), &err));
+        BOOST_CHECK_EQUAL(err, SCRIPT_ERR_OK);
+    }
+
+    // By contrast, a v2 output committing to plain SHA256(script) fails BIP-360 verification.
+    {
+        const CScript bad_spk = GetScriptForDestination(WitnessV2P2MR{uint256{p2wsh_hash}});
+        const CTransaction tx_credit{BuildCreditingTransaction(bad_spk, 0)};
+        CMutableTransaction tx_spend = BuildSpendingTransaction(CScript{}, witness, tx_credit);
+        ScriptError err;
+        BOOST_CHECK(!VerifyScript(CScript{}, bad_spk, &witness, p2mr_flags,
+            MutableTransactionSignatureChecker(&tx_spend, 0, tx_credit.vout[0].nValue, MissingDataBehavior::ASSERT_FAIL), &err));
+        BOOST_CHECK_EQUAL(err, SCRIPT_ERR_WITNESS_PROGRAM_MISMATCH);
+    }
+
+    // EncodeDestination / DecodeDestination / ExtractDestination round-trip for WitnessV2P2MR and non-32-byte v2 WitnessUnknown.
+    const std::string encoded = EncodeDestination(p2mr_dest);
+    BOOST_CHECK(IsValidDestinationString(encoded));
+    BOOST_CHECK(DecodeDestination(encoded) == CTxDestination{p2mr_dest});
+
+    CTxDestination extracted;
+    BOOST_CHECK(ExtractDestination(spk, extracted));
+    BOOST_CHECK(extracted == CTxDestination{p2mr_dest});
+
+    for (const size_t unknown_len : {size_t{2}, size_t{31}, size_t{33}, size_t{40}}) {
+        const CTxDestination unk{WitnessUnknown{2, std::vector<unsigned char>(unknown_len, 0x42)}};
+        const std::string unk_encoded = EncodeDestination(unk);
+        BOOST_CHECK(IsValidDestinationString(unk_encoded));
+        BOOST_CHECK(DecodeDestination(unk_encoded) == unk);
+    }
 }
 
 BOOST_AUTO_TEST_SUITE_END()
