@@ -1881,8 +1881,7 @@ inline std::optional<Node<Key>> Parse(std::span<const char> in, const Ctx& ctx)
     // Parses a multi() or multi_a() from its string representation. Returns false on parsing error.
     const auto parse_multi_exp = [&](std::span<const char>& in, const bool is_multi_a) -> bool {
         const auto max_keys{is_multi_a ? MAX_PUBKEYS_PER_MULTI_A : MAX_PUBKEYS_PER_MULTISIG};
-        const auto required_ctx{is_multi_a ? MiniscriptContext::TAPSCRIPT : MiniscriptContext::P2WSH};
-        if (ctx.MsContext() != required_ctx) return false;
+        if (IsTapscript(ctx.MsContext()) != is_multi_a) return false;
         // Get threshold
         int next_comma = FindNextChar(in, ',');
         if (next_comma < 1) return false;

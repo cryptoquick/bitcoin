@@ -1811,16 +1811,18 @@ protected:
         // Get the merkle root from the builder
         uint256 merkle_root = builder.GetSpendData().merkle_root;
 
-        CScript output_script;
-        output_script << OP_3 << ToByteVector(merkle_root);
-
-        return {output_script};
+        WitnessV2P2MR output{merkle_root};
+        return Vector(GetScriptForDestination(output));
     }
 
     bool ToStringSubScriptHelper(const SigningProvider* arg, std::string& ret, const StringType type, const DescriptorCache* cache = nullptr) const override
     {
-        if (m_depths.empty()) return true;
+        if (m_depths.empty()) {
+            return type != StringType::PRIVATE;
+        }
         std::vector<bool> path;
+        bool is_private{type == StringType::PRIVATE};
+        bool any_success{!is_private};
         for (size_t pos = 0; pos < m_depths.size(); ++pos) {
             if (pos) ret += ',';
             while ((int)path.size() <= m_depths[pos]) {
@@ -1828,7 +1830,9 @@ protected:
                 path.push_back(false);
             }
             std::string tmp;
-            if (!m_subdescriptor_args[pos]->ToStringHelper(arg, tmp, type, cache)) return false;
+            bool subscript_res{m_subdescriptor_args[pos]->ToStringHelper(arg, tmp, type, cache)};
+            if (!is_private && !subscript_res) return false;
+            any_success = any_success || subscript_res;
             ret += tmp;
             while (!path.empty() && path.back()) {
                 if (path.size() > 1) ret += '}';
@@ -1836,7 +1840,7 @@ protected:
             }
             if (!path.empty()) path.back() = true;
         }
-        return true;
+        return any_success;
     }
 public:
     P2MRDescriptor(std::vector<std::unique_ptr<DescriptorImpl>> descs, std::vector<int> depths) :
@@ -1864,7 +1868,7 @@ public:
     {
         std::vector<std::unique_ptr<DescriptorImpl>> subdescs;
         subdescs.reserve(m_subdescriptor_args.size());
-        std::transform(m_subdescriptor_args.begin(), m_subdescriptor_args.end(), subdescs.begin(), [](const std::unique_ptr<DescriptorImpl>& d) { return d->Clone(); });
+        std::transform(m_subdescriptor_args.begin(), m_subdescriptor_args.end(), std::back_inserter(subdescs), [](const std::unique_ptr<DescriptorImpl>& d) { return d->Clone(); });
         return std::make_unique<P2MRDescriptor>(std::move(subdescs), m_depths);
     }
 };
@@ -2433,7 +2437,7 @@ std::vector<std::unique_ptr<DescriptorImpl>> ParseScript(uint32_t& key_exp_index
             return {};
         }
         for (auto& pubkey : pubkeys) {
-            ret.emplace_back(std::make_unique<PKDescriptor>(std::move(pubkey), ctx == ParseScriptContext::P2TR));
+            ret.emplace_back(std::make_unique<PKDescriptor>(std::move(pubkey), ctx == ParseScriptContext::P2TR || ctx == ParseScriptContext::P2MR));
         }
         return ret;
     }
@@ -2708,10 +2712,14 @@ std::vector<std::unique_ptr<DescriptorImpl>> ParseScript(uint32_t& key_exp_index
     }
     if (ctx == ParseScriptContext::TOP && Func("tmr", expr)) {
         // P2MR only supports script path, no internal key
+        if (expr.empty()) {
+            error = "tmr(): requires at least one script expression";
+            return {};
+        }
         std::vector<std::vector<std::unique_ptr<DescriptorImpl>>> subscripts;
         std::vector<int> depths;
         
-        if (expr.size()) {
+        {
             /** The path from the top of the tree to what we're currently processing.
              * branches[i] == false: left branch in the i'th step from the top; true: right branch.
              */
@@ -2757,15 +2765,31 @@ std::vector<std::unique_ptr<DescriptorImpl>> ParseScript(uint32_t& key_exp_index
         
         assert(TaprootBuilder::ValidDepths(depths));
         
-        // Build the final descriptors vector
-        // For tmr(), we create a single descriptor with all subdescriptors
-        std::vector<std::unique_ptr<DescriptorImpl>> all_descs;
-        for (auto& subscripts_vec : subscripts) {
-            for (auto& desc : subscripts_vec) {
-                all_descs.push_back(std::move(desc));
+        // Validate multipath subscript lengths and expand single-path leaves, matching tr().
+        size_t max_providers_len = 0;
+        for (const auto& vec : subscripts) {
+            max_providers_len = std::max(max_providers_len, vec.size());
+        }
+        for (auto& vec : subscripts) {
+            if (vec.size() == 1) {
+                for (size_t i = 1; i < max_providers_len; ++i) {
+                    vec.emplace_back(vec.at(0)->Clone());
+                }
+            } else if (vec.size() != max_providers_len) {
+                error = strprintf("tmr(): Multipath subscripts have mismatched lengths");
+                return {};
             }
         }
-        ret.emplace_back(std::make_unique<P2MRDescriptor>(std::move(all_descs), depths));
+
+        // Build the final descriptors vector
+        for (size_t i = 0; i < max_providers_len; ++i) {
+            std::vector<std::unique_ptr<DescriptorImpl>> this_subs;
+            this_subs.reserve(subscripts.size());
+            for (auto& subs : subscripts) {
+                this_subs.emplace_back(std::move(subs.at(i)));
+            }
+            ret.emplace_back(std::make_unique<P2MRDescriptor>(std::move(this_subs), depths));
+        }
         return ret;
     } else if (Func("tmr", expr)) {
         error = "Can only have tmr at top level";
@@ -2928,7 +2952,7 @@ std::unique_ptr<DescriptorImpl> InferMultiA(const CScript& script, ParseScriptCo
 // NOLINTNEXTLINE(misc-no-recursion)
 std::unique_ptr<DescriptorImpl> InferScript(const CScript& script, ParseScriptContext ctx, const SigningProvider& provider)
 {
-    if (ctx == ParseScriptContext::P2TR && script.size() == 34 && script[0] == 32 && script[33] == OP_CHECKSIG) {
+    if ((ctx == ParseScriptContext::P2TR || ctx == ParseScriptContext::P2MR) && script.size() == 34 && script[0] == 32 && script[33] == OP_CHECKSIG) {
         XOnlyPubKey key{std::span{script}.subspan(1, 32)};
         return std::make_unique<PKDescriptor>(InferXOnlyPubkey(key, ctx, provider), true);
     }
