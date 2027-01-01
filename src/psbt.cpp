@@ -485,17 +485,19 @@ void PSBTOutput::FillSignatureData(SignatureData& sigdata) const
     for (const auto& key_pair : hd_keypaths) {
         sigdata.misc_pubkeys.emplace(key_pair.first.GetID(), key_pair);
     }
-    if (!m_tap_tree.empty() && m_tap_internal_key.IsFullyValid()) {
+    if (!m_tap_tree.empty() && (m_tap_internal_key.IsFullyValid() || m_tap_internal_key.IsNull())) {
         TaprootBuilder builder;
         for (const auto& [depth, leaf_ver, script] : m_tap_tree) {
             builder.Add((int)depth, script, (int)leaf_ver, /*track=*/true);
         }
         assert(builder.IsComplete());
-        builder.Finalize(m_tap_internal_key);
-        TaprootSpendData spenddata = builder.GetSpendData();
+        if (m_tap_internal_key.IsFullyValid()) {
+            builder.Finalize(m_tap_internal_key);
+            TaprootSpendData spenddata = builder.GetSpendData();
 
-        sigdata.tr_spenddata.internal_key = m_tap_internal_key;
-        sigdata.tr_spenddata.Merge(spenddata);
+            sigdata.tr_spenddata.internal_key = m_tap_internal_key;
+            sigdata.tr_spenddata.Merge(spenddata);
+        }
         sigdata.tr_builder = builder;
     }
     for (const auto& [pubkey, leaf_origin] : m_tap_bip32_paths) {
@@ -689,19 +691,20 @@ PSBTError SignPSBTInput(const SigningProvider& provider, PartiallySignedTransact
     // Get the sighash type
     // If both the field and the parameter are provided, they must match
     // If only the parameter is provided, use it and add it to the PSBT if it is other than SIGHASH_DEFAULT
-    // for all input types, and not SIGHASH_ALL for non-taproot input types.
-    // If neither are provided, use SIGHASH_DEFAULT if it is taproot, and SIGHASH_ALL for everything else.
-    int sighash{options.sighash_type.value_or(utxo.scriptPubKey.IsPayToTaproot() ? SIGHASH_DEFAULT : SIGHASH_ALL)};
+    // for all input types, and not SIGHASH_ALL for non-taproot/non-P2MR input types.
+    // If neither are provided, use SIGHASH_DEFAULT if it is taproot or P2MR, and SIGHASH_ALL for everything else.
+    const bool is_taproot_or_p2mr{utxo.scriptPubKey.IsPayToTaproot() || utxo.scriptPubKey.IsPayToP2MR()};
+    int sighash{options.sighash_type.value_or(is_taproot_or_p2mr ? SIGHASH_DEFAULT : SIGHASH_ALL)};
 
     // For user safety, the desired sighash must be provided if the PSBT wants something other than the default set in the previous line.
     if (input.sighash_type && input.sighash_type != sighash) {
         return PSBTError::SIGHASH_MISMATCH;
     }
     // Set the PSBT sighash field when sighash is not DEFAULT or ALL
-    // DEFAULT is allowed for non-taproot inputs since DEFAULT may be passed for them (e.g. the psbt being signed also has taproot inputs)
-    // Note that signing already aliases DEFAULT to ALL for non-taproot inputs.
-    if (utxo.scriptPubKey.IsPayToTaproot() ? sighash != SIGHASH_DEFAULT :
-                                            (sighash != SIGHASH_DEFAULT && sighash != SIGHASH_ALL)) {
+    // DEFAULT is allowed for non-taproot/non-P2MR inputs since DEFAULT may be passed for them (e.g. the psbt being signed also has taproot/P2MR inputs)
+    // Note that signing already aliases DEFAULT to ALL for non-taproot/non-P2MR inputs.
+    if (is_taproot_or_p2mr ? sighash != SIGHASH_DEFAULT :
+                             (sighash != SIGHASH_DEFAULT && sighash != SIGHASH_ALL)) {
         input.sighash_type = sighash;
     }
 
