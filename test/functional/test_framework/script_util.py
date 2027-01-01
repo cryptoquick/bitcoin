@@ -150,6 +150,10 @@ def output_key_to_p2tr_script(key):
     assert_equal(len(key), 32)
     return program_to_witness_script(1, key)
 
+def merkle_root_to_p2mr_script(merkle_root):
+    assert_equal(len(merkle_root), 32)
+    return program_to_witness_script(2, merkle_root)
+
 
 def check_key(key):
     if isinstance(key, str):

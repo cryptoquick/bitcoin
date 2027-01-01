@@ -6,7 +6,8 @@
 
 - base58 P2PKH and P2SH addresses.
 - bech32 segwit v0 P2WPKH and P2WSH addresses.
-- bech32m segwit v1 P2TR addresses."""
+- bech32m segwit v1 P2TR addresses.
+- bech32m segwit v2 P2MR addresses."""
 
 import unittest
 
@@ -16,12 +17,15 @@ from .script import (
     OP_TRUE,
     hash160,
     hash256,
+    p2mr_construct,
+    p2mr_control_block,
     sha256,
     taproot_construct,
 )
 from .util import assert_equal
 from test_framework.script_util import (
     keyhash_to_p2pkh_script,
+    merkle_root_to_p2mr_script,
     program_to_witness_script,
     scripthash_to_p2sh_script,
 )
@@ -149,6 +153,10 @@ def output_key_to_p2tr(key, main=False):
     assert_equal(len(key), 32)
     return program_to_witness(1, key, main)
 
+def merkle_root_to_p2mr(merkle_root, main=False):
+    assert_equal(len(merkle_root), 32)
+    return program_to_witness(2, merkle_root, main)
+
 def p2a(main=False):
     return program_to_witness(1, "4e73", main)
 
@@ -222,3 +230,27 @@ class TestFrameworkScript(unittest.TestCase):
         check_bech32_decode(bytes.fromhex('616211ab00dffe0adcb6ce258d6d3fd8cbd901e2'), 0)
         check_bech32_decode(bytes.fromhex('b6a7c98b482d7fb21c9fa8e65692a0890410ff22'), 0)
         check_bech32_decode(bytes.fromhex('f0c2109cb1008cfa7b5a09cc56f7267cd8e50929'), 0)
+        check_bech32_decode(bytes.fromhex('79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798'), 2)
+
+    def test_p2mr_helpers(self):
+        p2mr_single = p2mr_construct([("only", CScript([OP_TRUE]))])
+        self.assertEqual(len(p2mr_single.merkle_root), 32)
+        self.assertEqual(p2mr_single.scriptPubKey, merkle_root_to_p2mr_script(p2mr_single.merkle_root))
+        self.assertEqual(p2mr_control_block(p2mr_single.leaves["only"]), bytes([0xc1]))
+
+        addr_regtest = merkle_root_to_p2mr(p2mr_single.merkle_root, main=False)
+        addr_mainnet = merkle_root_to_p2mr(p2mr_single.merkle_root, main=True)
+        self.assertTrue(addr_regtest.startswith("bcrt1z"))
+        self.assertTrue(addr_mainnet.startswith("bc1z"))
+        self.assertEqual(bech32_to_bytes(addr_regtest), (2, bytearray(p2mr_single.merkle_root)))
+        self.assertEqual(address_to_scriptpubkey(addr_regtest), p2mr_single.scriptPubKey)
+
+        p2mr_multi = p2mr_construct([("a", CScript([OP_TRUE])), ("b", CScript([OP_0]))])
+        self.assertEqual(len(p2mr_multi.merkle_root), 32)
+        self.assertEqual(len(p2mr_control_block(p2mr_multi.leaves["a"])), 33)
+        self.assertEqual(p2mr_control_block(p2mr_multi.leaves["a"])[0], 0xc1)
+        self.assertEqual(len(p2mr_control_block(p2mr_multi.leaves["b"])), 33)
+        self.assertEqual(p2mr_control_block(p2mr_multi.leaves["b"])[0], 0xc1)
+
+        with self.assertRaises(ValueError):
+            p2mr_construct([])

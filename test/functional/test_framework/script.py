@@ -940,5 +940,30 @@ def taproot_construct(pubkey, scripts=None, treat_internal_as_infinity=False):
     leaves = dict((name, TaprootLeafInfo(script, version, merklebranch, leaf)) for name, version, script, merklebranch, leaf in ret)
     return TaprootInfo(CScript([OP_1, tweaked]), pubkey, negated + 0, tweak, leaves, h, tweaked)
 
+# A P2MRInfo object has the following fields:
+# - scriptPubKey: the scriptPubKey (witness v2 CScript)
+# - leaves: a dict of name -> TaprootLeafInfo objects for all known leaves
+# - merkle_root: the script tree's 32-byte Merkle root
+P2MRInfo = namedtuple("P2MRInfo", "scriptPubKey,leaves,merkle_root")
+
+def p2mr_control_block(leaf_info):
+    """Build a BIP-360 P2MR control block (1-byte leaf version with parity bit 1 + 32*N merkle branch)."""
+    assert_equal(leaf_info.version & 1, 0)
+    return bytes([leaf_info.version | 1]) + leaf_info.merklebranch
+
+def p2mr_construct(scripts):
+    """Construct a tree of BIP-360 P2MR spending conditions (script-path only, no internal key).
+
+    scripts: a non-empty list of items in the same format accepted by taproot_construct.
+
+    Returns: a P2MRInfo object
+    """
+    if not scripts:
+        raise ValueError("P2MR requires at least one script leaf")
+    ret, h = taproot_tree_helper(scripts)
+    assert_equal(len(h), 32)
+    leaves = dict((name, TaprootLeafInfo(script, version, merklebranch, leaf)) for name, version, script, merklebranch, leaf in ret)
+    return P2MRInfo(CScript([OP_2, h]), leaves, h)
+
 def is_op_success(o):
     return o == 0x50 or o == 0x62 or o == 0x89 or o == 0x8a or o == 0x8d or o == 0x8e or (o >= 0x7e and o <= 0x81) or (o >= 0x83 and o <= 0x86) or (o >= 0x95 and o <= 0x99) or (o >= 0xbb and o <= 0xfe)
