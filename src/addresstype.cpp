@@ -7,6 +7,7 @@
 #include <crypto/sha256.h>
 #include <hash.h>
 #include <pubkey.h>
+#include <script/interpreter.h>
 #include <script/script.h>
 #include <script/solver.h>
 #include <uint256.h>
@@ -47,8 +48,8 @@ WitnessV0ScriptHash::WitnessV0ScriptHash(const CScript& in)
 }
 
 WitnessV2P2MR::WitnessV2P2MR(const CScript& in)
+    : BaseHash(ComputeTapleafHash(TAPROOT_LEAF_TAPSCRIPT, in))
 {
-    CSHA256().Write(in.data(), in.size()).Finalize(begin());
 }
 
 bool ExtractDestination(const CScript& scriptPubKey, CTxDestination& addressRet)
