@@ -123,6 +123,29 @@ BOOST_AUTO_TEST_CASE(script_standard_Solver_success)
     BOOST_CHECK_EQUAL(solutions.size(), 1U);
     BOOST_CHECK(solutions[0] == ToByteVector(uint256::ZERO));
 
+    // TxoutType::WITNESS_V2_P2MR (native 32-byte witness v2)
+    s.clear();
+    s << OP_2 << ToByteVector(uint256::ONE);
+    BOOST_CHECK_EQUAL(Solver(s, solutions), TxoutType::WITNESS_V2_P2MR);
+    BOOST_CHECK_EQUAL(solutions.size(), 1U);
+    BOOST_CHECK(solutions[0] == ToByteVector(uint256::ONE));
+
+    // Witness v2 with non-32-byte program remains WITNESS_UNKNOWN
+    s.clear();
+    std::vector<unsigned char> v2_short(20, 0xab);
+    s << OP_2 << v2_short;
+    BOOST_CHECK_EQUAL(Solver(s, solutions), TxoutType::WITNESS_UNKNOWN);
+    BOOST_CHECK_EQUAL(solutions.size(), 2U);
+    BOOST_CHECK(solutions[0] == std::vector<unsigned char>{2});
+    BOOST_CHECK(solutions[1] == v2_short);
+
+    // P2SH-wrapped witness v2 is classified as SCRIPTHASH, never WITNESS_V2_P2MR
+    CScript p2mr_redeem;
+    p2mr_redeem << OP_2 << ToByteVector(uint256::ONE);
+    s = GetScriptForDestination(ScriptHash(p2mr_redeem));
+    BOOST_CHECK_EQUAL(Solver(s, solutions), TxoutType::SCRIPTHASH);
+    BOOST_CHECK_EQUAL(solutions.size(), 1U);
+
     // TxoutType::WITNESS_UNKNOWN
     s.clear();
     s << OP_16 << ToByteVector(uint256::ONE);

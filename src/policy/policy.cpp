@@ -358,8 +358,8 @@ bool IsWitnessStandard(const CTransaction& tx, const CCoinsViewCache& mapInputs)
         // - MAX_STANDARD_P2MR_STACK_ITEM_SIZE limit for stack item size
         // - Script path only (no key path spending)
         // - No annexes
-        if (witnessversion == 2 && witnessprogram.size() == WITNESS_V2_P2MR_SIZE) {
-            // P2MR spend (non-P2SH-wrapped, version 3, witness program size 32)
+        if (witnessversion == 2 && witnessprogram.size() == WITNESS_V2_P2MR_SIZE && !p2sh) {
+            // P2MR spend (non-P2SH-wrapped, version 2, witness program size 32; see BIP 360)
             std::span stack{tx.vin[i].scriptWitness.stack};
             if (stack.size() >= 2 && !stack.back().empty() && stack.back()[0] == ANNEX_TAG) {
                 // Annexes are nonstandard as long as no semantics are defined for them.
