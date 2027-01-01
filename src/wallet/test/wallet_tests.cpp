@@ -753,5 +753,32 @@ BOOST_FIXTURE_TEST_CASE(RemoveTxs, TestChain100Setup)
     TestUnloadWallet(std::move(wallet));
 }
 
+
+BOOST_AUTO_TEST_CASE(p2mr_change_type_and_available_coins)
+{
+    const auto& chain = m_node.chain;
+    auto wallet = std::make_unique<CWallet>(chain.get(), "", CreateMockableWalletDatabase());
+    {
+        LOCK(wallet->cs_wallet);
+        wallet->SetWalletFlag(WALLET_FLAG_DESCRIPTORS);
+        wallet->SetupDescriptorScriptPubKeyMans();
+
+        // Sending to a P2MR recipient alongside a P2WPKH recipient should prefer BECH32M change
+        const WitnessV2P2MR p2mr_dest{uint256::ONE};
+        const WitnessV0KeyHash wpkh_dest{uint160(std::vector<unsigned char>(20, 0x01))};
+        const std::vector<CRecipient> recipients{
+            {p2mr_dest, 10000, /*fSubtractFeeFromAmount=*/false},
+            {wpkh_dest, 10000, /*fSubtractFeeFromAmount=*/false},
+        };
+        BOOST_CHECK(wallet->TransactionChangeType(/*change_type=*/std::nullopt, recipients) == OutputType::BECH32M);
+
+        // Sending solely to a P2MR recipient should also select BECH32M change
+        const std::vector<CRecipient> p2mr_only{
+            {p2mr_dest, 10000, /*fSubtractFeeFromAmount=*/false},
+        };
+        BOOST_CHECK(wallet->TransactionChangeType(/*change_type=*/std::nullopt, p2mr_only) == OutputType::BECH32M);
+    }
+}
+
 BOOST_AUTO_TEST_SUITE_END()
 } // namespace wallet
